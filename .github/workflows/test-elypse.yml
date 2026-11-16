@@ -32,8 +32,9 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          python3.12 -m pip install --upgrade pip
-          python3.12 -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+          python3.12 -m venv "$RUNNER_TEMP/nx-venv"
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
 
       - name: Prepare game files and keys
         env:
@@ -46,8 +47,8 @@ jobs:
           test -n "$BASE_NSP_URL" || { echo "Missing TEST_BASE_NSP_URL secret"; exit 1; }
           test -n "$UPDATE_NSP_URL" || { echo "Missing TEST_UPDATE_NSP_URL secret"; exit 1; }
           test -n "$PROD_KEYS" || { echo "Missing PROD_KEYS secret"; exit 1; }
-          gdown --fuzzy "$BASE_NSP_URL" -O "$RUNNER_TEMP/elypse/base.nsp"
-          gdown --fuzzy "$UPDATE_NSP_URL" -O "$RUNNER_TEMP/elypse/update.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" --fuzzy "$BASE_NSP_URL" -O "$RUNNER_TEMP/elypse/base.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" --fuzzy "$UPDATE_NSP_URL" -O "$RUNNER_TEMP/elypse/update.nsp"
           printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
           test -s "$RUNNER_TEMP/elypse/base.nsp"
           test -s "$RUNNER_TEMP/elypse/update.nsp"
@@ -57,7 +58,7 @@ jobs:
         working-directory: nxnative
         run: |
           set -euo pipefail
-          python3.12 scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/elypse" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal
+          "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/elypse" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal
 
       - name: Upload build output and logs
         if: always()
