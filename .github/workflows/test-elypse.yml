@@ -47,8 +47,8 @@ jobs:
           test -n "$BASE_NSP_URL" || { echo "Missing TEST_BASE_NSP_URL secret"; exit 1; }
           test -n "$UPDATE_NSP_URL" || { echo "Missing TEST_UPDATE_NSP_URL secret"; exit 1; }
           test -n "$PROD_KEYS" || { echo "Missing PROD_KEYS secret"; exit 1; }
-          "$RUNNER_TEMP/nx-venv/bin/gdown" --fuzzy "$BASE_NSP_URL" -O "$RUNNER_TEMP/elypse/base.nsp"
-          "$RUNNER_TEMP/nx-venv/bin/gdown" --fuzzy "$UPDATE_NSP_URL" -O "$RUNNER_TEMP/elypse/update.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$BASE_NSP_URL" -O "$RUNNER_TEMP/elypse/base.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$UPDATE_NSP_URL" -O "$RUNNER_TEMP/elypse/update.nsp"
           printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
           test -s "$RUNNER_TEMP/elypse/base.nsp"
           test -s "$RUNNER_TEMP/elypse/update.nsp"
