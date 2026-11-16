@@ -1,0 +1,80 @@
+name: Experimental Elypse A14 No-BC Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Experimental fork with BC1/2/3 -> ASTC support on GPUs without BC textures.
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out no-bc build source
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+          ref: no-bc
+          path: nxnative
+
+      - name: Check available disk space
+        run: df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
+          brew update
+          brew install python@3.12 xcodegen zstd glslang
+          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Python dependencies
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/nx-venv"
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+
+      - name: Prepare game files and keys
+        env:
+          BASE_NSP_URL: ${{ secrets.TEST_BASE_NSP_URL }}
+          UPDATE_NSP_URL: ${{ secrets.TEST_UPDATE_NSP_URL }}
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/elypse"
+          test -n "$BASE_NSP_URL" || { echo "Missing TEST_BASE_NSP_URL secret"; exit 1; }
+          test -n "$UPDATE_NSP_URL" || { echo "Missing TEST_UPDATE_NSP_URL secret"; exit 1; }
+          test -n "$PROD_KEYS" || { echo "Missing PROD_KEYS secret"; exit 1; }
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$BASE_NSP_URL" -O "$RUNNER_TEMP/elypse/base.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$UPDATE_NSP_URL" -O "$RUNNER_TEMP/elypse/update.nsp"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
+          test -s "$RUNNER_TEMP/elypse/base.nsp"
+          test -s "$RUNNER_TEMP/elypse/update.nsp"
+          test -s "$RUNNER_TEMP/prod.keys"
+
+      - name: Build experimental unsigned IPA (ASTC for BC1/2/3)
+        working-directory: nxnative
+        env:
+          DM_NO_BC_ASTC: all
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/elypse" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal
+
+      - name: Upload experimental build output and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elypse-no-bc-experimental
+          path: |
+            ${{ runner.temp }}/elypse/*.ipa
+            ${{ runner.temp }}/elypse/*_build/logs/**
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Remove temporary keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/prod.keys"
