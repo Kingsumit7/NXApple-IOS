@@ -54,14 +54,14 @@ jobs:
             test -n "${!name}" || { echo "Missing required secret: $name"; exit 1; }
           done
 
-          gdown "$BASE_URL" -O "$RUNNER_TEMP/sonicforces/SonicForces_Base.nsp"
-          gdown "$UPDATE_URL" -O "$RUNNER_TEMP/sonicforces/SonicForces_Update.nsp"
-          gdown "$DLC_1_URL" -O "$RUNNER_TEMP/sonicforces/DLC_003.nsp"
-          gdown "$DLC_2_URL" -O "$RUNNER_TEMP/sonicforces/Episode_Shadow.nsp"
-          gdown "$DLC_3_URL" -O "$RUNNER_TEMP/sonicforces/Sanic_T_Shirts.nsp"
-          gdown "$DLC_4_URL" -O "$RUNNER_TEMP/sonicforces/SEGA_ATLUS_Pack.nsp"
-          gdown "$DLC_5_URL" -O "$RUNNER_TEMP/sonicforces/Shadow_Costume.nsp"
-          gdown "$DLC_6_URL" -O "$RUNNER_TEMP/sonicforces/Super_Sonic.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$BASE_URL" -O "$RUNNER_TEMP/sonicforces/SonicForces_Base.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$UPDATE_URL" -O "$RUNNER_TEMP/sonicforces/SonicForces_Update.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$DLC_1_URL" -O "$RUNNER_TEMP/sonicforces/DLC_003.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$DLC_2_URL" -O "$RUNNER_TEMP/sonicforces/Episode_Shadow.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$DLC_3_URL" -O "$RUNNER_TEMP/sonicforces/Sanic_T_Shirts.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$DLC_4_URL" -O "$RUNNER_TEMP/sonicforces/SEGA_ATLUS_Pack.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$DLC_5_URL" -O "$RUNNER_TEMP/sonicforces/Shadow_Costume.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$DLC_6_URL" -O "$RUNNER_TEMP/sonicforces/Super_Sonic.nsp"
 
           printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
           find "$RUNNER_TEMP/sonicforces" -maxdepth 1 -type f -name '*.nsp' -size +0c -print
