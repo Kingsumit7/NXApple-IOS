@@ -1,0 +1,75 @@
+name: Test Elypse iOS Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # NX2Apple's build chain requires macOS and Xcode.
+    runs-on: macos-26
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out build source
+        uses: actions/checkout@v4
+        with:
+          repository: seedds/nxnative
+          path: nxnative
+
+      - name: Check available disk space
+        run: |
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          brew update
+          brew install python@3.12 xcodegen zstd glslang
+          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
+          xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install Python dependencies
+        run: |
+          python3.12 -m pip install --upgrade pip
+          python3.12 -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+
+      - name: Prepare game files and keys
+        env:
+          BASE_NSP_URL: ${{ secrets.TEST_BASE_NSP_URL }}
+          UPDATE_NSP_URL: ${{ secrets.TEST_UPDATE_NSP_URL }}
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/elypse"
+          test -n "$BASE_NSP_URL" || { echo "Missing TEST_BASE_NSP_URL secret"; exit 1; }
+          test -n "$UPDATE_NSP_URL" || { echo "Missing TEST_UPDATE_NSP_URL secret"; exit 1; }
+          test -n "$PROD_KEYS" || { echo "Missing PROD_KEYS secret"; exit 1; }
+          gdown --fuzzy "$BASE_NSP_URL" -O "$RUNNER_TEMP/elypse/base.nsp"
+          gdown --fuzzy "$UPDATE_NSP_URL" -O "$RUNNER_TEMP/elypse/update.nsp"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
+          test -s "$RUNNER_TEMP/elypse/base.nsp"
+          test -s "$RUNNER_TEMP/elypse/update.nsp"
+          test -s "$RUNNER_TEMP/prod.keys"
+
+      - name: Build unsigned IPA
+        working-directory: nxnative
+        run: |
+          set -euo pipefail
+          python3.12 scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/elypse" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal
+
+      - name: Upload build output and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elypse-test-build
+          path: |
+            ${{ runner.temp }}/elypse/*.ipa
+            ${{ runner.temp }}/elypse/*_build/logs/**
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Remove temporary keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/prod.keys"
