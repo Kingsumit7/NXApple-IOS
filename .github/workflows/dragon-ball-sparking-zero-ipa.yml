@@ -37,7 +37,7 @@ jobs:
           "$RUNNER_TEMP/nx-venv/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/nx-venv/bin/python" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
 
-      - name: Download base, update, all 14 DLCs and keys
+      - name: Download base, update, all 12 DLCs and keys
         env:
           BASE_URL: ${{ secrets.DBSZ_BASE_NSP_URL }}
           UPDATE_URL: ${{ secrets.DBSZ_UPDATE_NSP_URL }}
@@ -60,9 +60,9 @@ jobs:
 
           DLC_COUNT="$(find "$DLC_DIR" -type f -iname '*.nsp' | wc -l | tr -d ' ')"
           echo "DLC NSP files found: $DLC_COUNT"
-          test "$DLC_COUNT" = "14" || {
-            echo "Expected 14 DLC NSP files in the shared Drive folder, found $DLC_COUNT."
-            echo "Check that all 14 files are directly accessible with Anyone with the link - Viewer."
+          test "$DLC_COUNT" = "12" || {
+            echo "Expected 12 DLC NSP files in the shared Drive folder, found $DLC_COUNT."
+            echo "Check that all 12 files are directly accessible with Anyone with the link - Viewer."
             exit 1
           }
 
