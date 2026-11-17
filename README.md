@@ -1,42 +1,66 @@
 # NXApple iOS Build
 
-A GitHub Actions-based build setup for creating iOS app packages with [NX2Apple](https://github.com/LNPANDY/NX2Apple).
+A GitHub Actions-based project for building unsigned iOS app packages from your own Nintendo Switch game dumps, using [NX2Apple](https://github.com/LNPANDY/NX2Apple) and its underlying NXNative engine.
 
 ## Overview
 
-This repository is intended to provide an automated build workflow that uses the NX2Apple project to prepare iOS build outputs through GitHub Actions.
+This repository contains automated workflows for preparing iOS build outputs (including unsigned IPAs) through GitHub Actions. Builds are configured in the workflow files under `.github/workflows/`.
 
-## Upstream Project
+The workflows use your own game files and keys. No game files or console keys are included in this repository.
 
-- **NX2Apple:** https://github.com/LNPANDY/NX2Apple
+## Projects Used
 
-Please refer to the upstream repository for its source code, documentation, supported features, and build requirements.
+- **[NX2Apple](https://github.com/LNPANDY/NX2Apple)** — the iOS build project and documentation.
+- **[NXNative](https://github.com/seedds/nxnative)** — the underlying engine used to prepare and run supported games.
+- **[NXNative No-BC fork](https://github.com/mianmuhammadse/nxnative/tree/no-bc)** — an experimental fork/branch used by selected workflows to add handling for BC-compressed textures, including ASTC transcoding and decompression paths.
+
+### Older-device experiments
+
+Some workflows can use the No-BC branch to test compatibility on devices that may not handle the normal texture path. This is an experiment, not a guarantee of support: results depend on the game, its graphics features, the iOS version, and the device's hardware. A successful IPA build also does not prove that a game will launch or run correctly.
+
+For the upstream project's current requirements and compatibility notes, check the [NX2Apple README](https://github.com/LNPANDY/NX2Apple#readme) and the [NXNative No-BC branch](https://github.com/mianmuhammadse/nxnative/tree/no-bc).
 
 ## GitHub Actions
 
-Build automation is managed through the workflows in the `.github/workflows/` directory.
+Build automation is managed through the workflow files in `.github/workflows/`.
 
-To use the workflow:
+To run a build:
 
 1. Open the **Actions** tab in this repository.
-2. Select the relevant workflow.
-3. Review its inputs and required repository configuration.
-4. Start the workflow and monitor the run for build logs and generated artifacts.
+2. Select the workflow you want to run.
+3. Review its configuration and required repository secrets.
+4. Select **Run workflow** when available.
+5. Wait for the run to finish, then download its output from the run's **Artifacts** section.
 
-The exact workflow options depend on the workflow files committed to this repository.
+Each workflow may use a different engine branch, input set, and build configuration. Check the selected workflow before starting it.
 
 ## Repository Secrets
 
-Sensitive values required by a workflow should be configured under:
+Configure required private values under:
 
 **Settings → Secrets and variables → Actions**
 
-Do not commit credentials, key files, signing materials, or other sensitive data to the repository. Use GitHub Actions secrets and reference them from workflows as needed.
+Workflows may require URLs to your own game files and your own `prod.keys`. Use the exact secret names referenced by the selected workflow.
+
+- Never commit `prod.keys`, game dumps, private download links, or other sensitive values.
+- Do not paste secret values into workflow logs or source files.
+- Keep each game's input secrets separate and use only the secrets expected by its workflow.
+
+## Unsigned IPA Builds
+
+Workflows that produce an unsigned IPA do not perform Apple signing. Download the artifact and use a compatible sideloading method, such as SideStore, subject to that tool's requirements.
+
+A successful GitHub Actions run confirms that the workflow completed and produced its artifact; it does not confirm in-game compatibility or performance. Test the IPA on the target device.
 
 ## Build Artifacts
 
-When a workflow completes successfully, download any available output from the run's **Artifacts** section.
+1. Open the completed workflow run.
+2. Find the **Artifacts** section near the bottom of the run page.
+3. Download the relevant artifact ZIP.
+4. Extract it to access the generated IPA and any included diagnostics.
+
+Artifacts are temporary and follow the retention period configured in each workflow.
 
 ## Disclaimer
 
-This repository is an independent automation setup and is not affiliated with or endorsed by the NX2Apple project maintainers. See the [NX2Apple repository](https://github.com/LNPANDY/NX2Apple) for upstream licensing and usage information.
+This is an independent community project and is not affiliated with or endorsed by the NX2Apple or NXNative maintainers. Respect the licenses and documentation of the upstream projects. Only use game dumps and keys that you are legally entitled to use.
