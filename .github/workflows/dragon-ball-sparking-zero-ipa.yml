@@ -1,0 +1,102 @@
+name: DRAGON BALL Sparking! ZERO - IPA (No-BC)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out NXNative No-BC
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+          ref: no-bc
+          path: nxnative
+
+      - name: Check available disk space
+        run: df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
+          brew update
+          brew install python@3.12 xcodegen zstd glslang
+          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Python dependencies
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/nx-venv"
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+
+      - name: Download base, update, all 14 DLCs and keys
+        env:
+          BASE_URL: ${{ secrets.DBSZ_BASE_NSP_URL }}
+          UPDATE_URL: ${{ secrets.DBSZ_UPDATE_NSP_URL }}
+          DLC_FOLDER_URL: ${{ secrets.DBSZ_DLC_FOLDER_URL }}
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/dbsz"
+          DLC_DIR="$RUNNER_TEMP/dbsz-dlc-download"
+          mkdir -p "$GAME_DIR" "$DLC_DIR"
+
+          for name in BASE_URL UPDATE_URL DLC_FOLDER_URL PROD_KEYS; do
+            test -n "${!name}" || { echo "Missing required secret: $name"; exit 1; }
+          done
+
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$BASE_URL" -O "$GAME_DIR/DRAGON_BALL_Sparking_ZERO_Base.nsp"
+          "$RUNNER_TEMP/nx-venv/bin/gdown" "$UPDATE_URL" -O "$GAME_DIR/DRAGON_BALL_Sparking_ZERO_Update.nsp"
+
+          "$RUNNER_TEMP/nx-venv/bin/gdown" --folder "$DLC_FOLDER_URL" -O "$DLC_DIR"
+
+          DLC_COUNT="$(find "$DLC_DIR" -type f -iname '*.nsp' | wc -l | tr -d ' ')"
+          echo "DLC NSP files found: $DLC_COUNT"
+          test "$DLC_COUNT" = "14" || {
+            echo "Expected 14 DLC NSP files in the shared Drive folder, found $DLC_COUNT."
+            echo "Check that all 14 files are directly accessible with Anyone with the link - Viewer."
+            exit 1
+          }
+
+          find "$DLC_DIR" -type f -iname '*.nsp' -exec cp {} "$GAME_DIR/" \;
+
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
+          BASE_COUNT="$(find "$GAME_DIR" -maxdepth 1 -type f -iname '*.nsp' | wc -l | tr -d ' ')"
+          echo "Total NSP files prepared: $BASE_COUNT"
+          test "$BASE_COUNT" = "16"
+          test -s "$GAME_DIR/DRAGON_BALL_Sparking_ZERO_Base.nsp"
+          test -s "$GAME_DIR/DRAGON_BALL_Sparking_ZERO_Update.nsp"
+          test -s "$RUNNER_TEMP/prod.keys"
+          ls -lh "$GAME_DIR"
+
+      - name: Build unsigned DRAGON BALL Sparking! ZERO IPA
+        working-directory: nxnative
+        env:
+          DM_NO_BC_ASTC: all
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/dbsz" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal -o "$RUNNER_TEMP/DRAGON-BALL-Sparking-ZERO.ipa"
+
+      - name: Upload unsigned IPA and build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dragon-ball-sparking-zero-unsigned-ipa
+          path: |
+            ${{ runner.temp }}/DRAGON-BALL-Sparking-ZERO.ipa
+            ${{ runner.temp }}/dbsz/*_build/logs/**
+            ${{ runner.temp }}/dbsz/*_build/profile/**
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Remove temporary keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/prod.keys"
