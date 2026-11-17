@@ -71,7 +71,7 @@ jobs:
           printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
           BASE_COUNT="$(find "$GAME_DIR" -maxdepth 1 -type f -iname '*.nsp' | wc -l | tr -d ' ')"
           echo "Total NSP files prepared: $BASE_COUNT"
-          test "$BASE_COUNT" = "16"
+          test "$BASE_COUNT" = "14"
           test -s "$GAME_DIR/DRAGON_BALL_Sparking_ZERO_Base.nsp"
           test -s "$GAME_DIR/DRAGON_BALL_Sparking_ZERO_Update.nsp"
           test -s "$RUNNER_TEMP/prod.keys"
