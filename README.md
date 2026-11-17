@@ -8,6 +8,18 @@ This repository contains automated workflows for preparing iOS build outputs (in
 
 The workflows use your own game files and keys. No game files or console keys are included in this repository.
 
+## Games
+
+The following game projects have been built or worked on in this repository:
+
+- **Bayonetta 2**
+- **Elypse**
+- **Sonic Forces: Digital Bonus Edition**
+- **Demon Slayer -Kimetsu no Yaiba- The Hinokami Chronicles 2**
+- **DRAGON BALL: Sparking! ZERO**
+
+A successful IPA build does not necessarily mean the game has been tested in-game or confirmed fully playable. Compatibility and performance can vary by device and game.
+
 ## Projects Used
 
 - **[NX2Apple](https://github.com/LNPANDY/NX2Apple)** — the iOS build project and documentation.
