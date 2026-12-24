@@ -1,0 +1,641 @@
+name: "Pokemon Sword IPA"
+
+on:
+  push:
+    branches: [internet-multiplayer-ipa-only]
+    paths: ['.github/workflows/Pokemon_Sword_Ipa_RomFs.yml']
+  workflow_dispatch:
+    inputs:
+      drive_folder_id:
+        description: "Google Drive folder containing the Pokemon Sword base game NSP/XCI, its update, and optional DLC"
+        required: true
+        default: "1Hq0ksD5AXKLHTBtWtBpsqTd79WhuovvD"
+        type: string
+      output_folder_id:
+        description: "Google Drive folder for the finished IPA and RomFS.img (must be editable by the output account)"
+        required: true
+        default: "1BrkIofWwQkOd-tlgnqy78mQTAbe5hpzJ"
+        type: string
+      title_id:
+        description: "Optional 16-character title ID. Leave blank to let NXNative detect it from the game files."
+        required: false
+        default: ""
+        type: string
+      separate_romfs:
+        description: "Export a small IPA and the game data (RomFS.img) as two separate files"
+        required: false
+        default: true
+        type: boolean
+      dump_shaders:
+        description: "Write debug shader dumps during the build (uses a lot of disk space; leave off unless debugging)"
+        required: false
+        default: false
+        type: boolean
+      nxnative_ref:
+        description: "nxnative-nobc branch, tag, or commit (the no-BC fork uses the no-bc branch)"
+        required: true
+        default: "no-bc"
+        type: string
+      ipa_name:
+        description: "IPA file name without extension, e.g. PokemonSword-V2 (produces PokemonSword-V2.ipa)"
+        required: false
+        default: "PokemonSword"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Resolve IPA name
+        shell: bash
+        env:
+          IPA_NAME_INPUT: ${{ inputs.ipa_name || 'PokemonSword' }}
+        run: |
+          set -euo pipefail
+          IPA_NAME="${IPA_NAME_INPUT}"
+          # Trim surrounding whitespace.
+          IPA_NAME="${IPA_NAME#"${IPA_NAME%%[![:space:]]*}"}"
+          IPA_NAME="${IPA_NAME%"${IPA_NAME##*[![:space:]]}"}"
+          # Strip a trailing .ipa suffix if the user included it.
+          IPA_NAME="${IPA_NAME%.ipa}"
+          IPA_NAME="${IPA_NAME%.IPA}"
+          if [[ -z "$IPA_NAME" || "$IPA_NAME" == .* || "$IPA_NAME" == *".."* || ! "$IPA_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::ipa_name must be a plain file name using letters, digits, dot, dash or underscore (no path separators), e.g. PokemonSword-V2"
+            exit 1
+          fi
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+          echo "IPA_FILE=$IPA_NAME.ipa" >> "$GITHUB_ENV"
+          echo "IPA will be named: $IPA_NAME.ipa"
+
+      - name: Check out NXNative
+        uses: actions/checkout@v4
+        with:
+          repository: BakAsta77/nxnative-nobc
+          ref: ${{ inputs.nxnative_ref || 'internet-multiplayer' }}
+          path: nxnative
+          persist-credentials: false
+
+      - name: Check for a game profile
+        shell: bash
+        env:
+          TITLE_ID: ${{ inputs.title_id }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${TITLE_ID:-}" ]]; then
+            if [[ ! "$TITLE_ID" =~ ^[0-9A-Fa-f]{16}$ ]]; then
+              echo "::error::title_id must be exactly 16 hex characters."
+              exit 1
+            fi
+            TITLE_ID=$(printf '%s' "$TITLE_ID" | tr 'a-f' 'A-F')
+            if [[ -f "$GITHUB_WORKSPACE/nxnative/dm/games/$TITLE_ID/game.tsv" ]]; then
+              echo "Found an existing profile for $TITLE_ID."
+            else
+              echo "::warning::No profile for $TITLE_ID in this NXNative revision. The script will survey the game and try a provisional build, which may not boot."
+            fi
+          else
+            echo "No title_id given. NXNative will detect the title from the game files and use a profile if one exists."
+          fi
+
+      - name: Check disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+
+      - name: Select Xcode 27.2 and install native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -d /Applications/Xcode_27.2.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          elif [[ -d /Applications/Xcode-27.2.app ]]; then
+            sudo xcode-select -s /Applications/Xcode-27.2.app/Contents/Developer
+          fi
+
+          xcodebuild -version
+          xcodebuild -version | grep -q 'Xcode 27\.2' || {
+            echo "::error::NXNative's pinned Metal shader toolchain is Xcode 27.2. This runner is using a different Xcode version."
+            exit 1
+          }
+
+          xcodebuild -downloadComponent MetalToolchain
+          brew install python@3.12 xcodegen zstd glslang
+          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
+
+      - name: Free up runner disk space
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "Before cleanup:"
+          df -h /
+
+          # Keep the Xcode that is currently selected; remove other Xcode versions.
+          SELECTED_DEV=$(xcode-select -p)
+          SELECTED_APP="${SELECTED_DEV%/Contents/Developer}"
+          echo "Keeping $SELECTED_APP"
+          for app in /Applications/Xcode*.app; do
+            [[ -d "$app" && ! -L "$app" ]] || continue
+            if [[ "$app" != "$SELECTED_APP" ]]; then
+              echo "Removing $app"
+              sudo rm -rf "$app" || true
+            fi
+          done
+
+          # Simulator runtimes and caches (not needed for a device IPA build).
+          xcrun simctl delete all 2>/dev/null || true
+          xcrun simctl runtime delete all 2>/dev/null || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* 2>/dev/null || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Images/* 2>/dev/null || true
+          sudo rm -rf "$HOME/Library/Developer/CoreSimulator/Caches" 2>/dev/null || true
+
+          # Other large preinstalled toolchains this build does not use.
+          sudo rm -rf "$HOME/Library/Android" 2>/dev/null || true
+          sudo rm -rf "$HOME/Library/Caches/Homebrew" 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+
+          echo "After cleanup:"
+          df -h /
+
+      - name: Create Python environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3.12 -m venv "$RUNNER_TEMP/nx-venv"
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install \
+            lz4 "capstone>=5,<6" fonttools nsz zbic \
+            "backports.zstd; python_version < '3.14'"
+
+      - name: Download Pokemon Sword game files from Google Drive
+        shell: bash
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FOLDER_ID: ${{ inputs.drive_folder_id || '1Hq0ksD5AXKLHTBtWtBpsqTd79WhuovvD' }}
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/pokemon-sword-game"
+          mkdir -p "$GAME_DIR"
+
+          for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REFRESH_TOKEN FOLDER_ID; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing required value: $name"
+              exit 1
+            fi
+          done
+
+          GAME_DIR="$GAME_DIR" "$RUNNER_TEMP/nx-venv/bin/python" - <<'PY'
+          import hashlib
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          EXTENSIONS = (".nsp", ".xci", ".nsz", ".xcz")
+          token_cache = {"value": None, "expires": 0}
+
+          def access_token():
+              if token_cache["value"] and time.time() < token_cache["expires"] - 60:
+                  return token_cache["value"]
+
+              form = urllib.parse.urlencode({
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"].strip(),
+                  "grant_type": "refresh_token",
+              }).encode()
+
+              req = urllib.request.Request(
+                  "https://oauth2.googleapis.com/token",
+                  data=form,
+                  headers={"Content-Type": "application/x-www-form-urlencoded"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as response:
+                      payload = json.load(response)
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")
+                  raise RuntimeError(f"Google OAuth failed ({exc.code}): {detail}") from exc
+
+              token_cache["value"] = payload["access_token"]
+              token_cache["expires"] = time.time() + int(payload.get("expires_in", 3600))
+              return token_cache["value"]
+
+          def drive_get(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={"Authorization": "Bearer " + access_token()},
+              )
+              return urllib.request.urlopen(req, timeout=180)
+
+          folder_id = os.environ["FOLDER_ID"].strip()
+          query = "'" + folder_id.replace("'", "\\'") + "' in parents and trashed=false"
+          params = urllib.parse.urlencode({
+              "q": query,
+              "fields": "nextPageToken,files(id,name,size,md5Checksum,mimeType)",
+              "pageSize": 1000,
+              "supportsAllDrives": "true",
+              "includeItemsFromAllDrives": "true",
+          })
+
+          files = []
+          page_token = None
+          while True:
+              page_params = params
+              if page_token:
+                  page_params += "&" + urllib.parse.urlencode({"pageToken": page_token})
+              with drive_get("https://www.googleapis.com/drive/v3/files?" + page_params) as response:
+                  page = json.load(response)
+              files.extend(page.get("files", []))
+              page_token = page.get("nextPageToken")
+              if not page_token:
+                  break
+
+          games = [
+              item for item in files
+              if item.get("mimeType") != "application/vnd.google-apps.folder"
+              and item.get("name", "").lower().endswith(EXTENSIONS)
+          ]
+
+          if not games:
+              names = ", ".join(item.get("name", "<unnamed>") for item in files) or "(folder is empty)"
+              raise SystemExit(
+                  "No NSP/XCI/NSZ/XCZ game file found in the selected Drive folder. "
+                  "Folder entries: " + names
+              )
+
+          print(f"Found {len(games)} game package(s):")
+          for item in games:
+              print(" - " + item["name"])
+
+          game_dir = os.environ["GAME_DIR"]
+
+          def download_one(item):
+              destination = os.path.join(game_dir, os.path.basename(item["name"]))
+              url = (
+                  "https://www.googleapis.com/drive/v3/files/"
+                  + urllib.parse.quote(item["id"], safe="")
+                  + "?" + urllib.parse.urlencode({"alt": "media", "supportsAllDrives": "true"})
+              )
+
+              for attempt in range(1, 5):
+                  digest = hashlib.md5()
+                  received = 0
+                  try:
+                      with drive_get(url) as response, open(destination, "wb") as output:
+                          while True:
+                              chunk = response.read(8 * 1024 * 1024)
+                              if not chunk:
+                                  break
+                              output.write(chunk)
+                              digest.update(chunk)
+                              received += len(chunk)
+
+                      expected_size = item.get("size")
+                      if expected_size is not None and received != int(expected_size):
+                          raise IOError(f"size mismatch ({received} != {expected_size})")
+
+                      expected_md5 = item.get("md5Checksum")
+                      if expected_md5 and digest.hexdigest().lower() != expected_md5.lower():
+                          raise IOError("MD5 checksum mismatch")
+
+                      print(f"Verified download: {item['name']} ({received} bytes)")
+                      return
+                  except Exception:
+                      if os.path.exists(destination):
+                          os.remove(destination)
+                      if attempt == 4:
+                          raise
+                      time.sleep(5 * attempt)
+
+          for game in games:
+              download_one(game)
+
+          print("Game files downloaded successfully.")
+          PY
+
+          echo "Downloaded files:"
+          ls -lh "$GAME_DIR"
+          df -h /
+
+      - name: Write production keys
+        shell: bash
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${PROD_KEYS:-}" ]]; then
+            echo "::error::The PROD_KEYS repository secret is missing."
+            exit 1
+          fi
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
+          test -s "$RUNNER_TEMP/prod.keys"
+          chmod 600 "$RUNNER_TEMP/prod.keys"
+
+      - name: Build unsigned Pokemon Sword IPA
+        shell: bash
+        working-directory: nxnative
+        env:
+          SEPARATE_ROMFS: 'true'
+          TITLE_ID: ${{ inputs.title_id }}
+          DUMP_SHADERS: ${{ inputs.dump_shaders }}
+        run: |
+          set -euo pipefail
+          echo "Free space before build:"
+          df -h /
+
+          {
+            printf 'DM_FPS_TARGET=30\n'
+            printf 'DM_OPMODE=0\n'
+            if [[ "$DUMP_SHADERS" == "true" ]]; then
+              printf 'DM_NVN_SHDUMP=shdump\n'
+            fi
+          } > "$RUNNER_TEMP/pokemon-sword.env"
+          echo "Environment file:"
+          cat "$RUNNER_TEMP/pokemon-sword.env"
+          ENV_ARGS=(--env-file "$RUNNER_TEMP/pokemon-sword.env")
+
+          EXTRA_ARGS=()
+          if [[ -n "${TITLE_ID:-}" ]]; then
+            EXTRA_ARGS+=(--title-id "$(printf '%s' "$TITLE_ID" | tr 'a-f' 'A-F')")
+          fi
+          if [[ "$SEPARATE_ROMFS" == "true" ]]; then
+            HELP_TEXT=$("$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py --help 2>&1 || true)
+            if ! grep -q -- '--romfs' <<<"$HELP_TEXT"; then
+              echo "::error::This nxnative version has no --romfs option, so RomFS.img cannot be exported separately."
+              exit 1
+            fi
+            EXTRA_ARGS+=(--romfs separate)
+          fi
+
+          "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py \
+            "$RUNNER_TEMP/pokemon-sword-game" \
+            -k "$RUNNER_TEMP/prod.keys" \
+            ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -o "$RUNNER_TEMP/$IPA_FILE"
+
+          test -s "$RUNNER_TEMP/$IPA_FILE"
+          ls -lh "$RUNNER_TEMP/$IPA_FILE"
+
+          # Host-only IPA only: RomFS stays external, do not upload RomFS.img.
+          printf '%s\n' "$RUNNER_TEMP/$IPA_FILE" > "$RUNNER_TEMP/upload-files.txt"
+          if unzip -l "$RUNNER_TEMP/$IPA_FILE" | grep -qi 'romfs\.img'; then
+            echo "::error::RomFS.img is embedded in the IPA; expected host-only build."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/upload-files.txt"
+
+      - name: Upload host-only IPA to Google Drive
+        shell: bash
+        env:
+          # Upload uses the DESTINATION account's credentials.
+          # Only OUTPUT_GOOGLE_REFRESH_TOKEN is required; client ID/secret fall back to the source ones.
+          GOOGLE_CLIENT_ID: ${{ secrets.OUTPUT_GOOGLE_CLIENT_ID || secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.OUTPUT_GOOGLE_CLIENT_SECRET || secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.OUTPUT_GOOGLE_REFRESH_TOKEN }}
+          OUTPUT_FOLDER_ID: ${{ inputs.output_folder_id || '1BrkIofWwQkOd-tlgnqy78mQTAbe5hpzJ' }}
+          DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id || '1Hq0ksD5AXKLHTBtWtBpsqTd79WhuovvD' }}
+          IPA_PATH: ${{ runner.temp }}/${{ env.IPA_FILE }}
+        run: |
+          set -euo pipefail
+          test -s "$IPA_PATH"
+          if [[ -z "${GOOGLE_REFRESH_TOKEN:-}" ]]; then
+            echo "::error::Secret OUTPUT_GOOGLE_REFRESH_TOKEN is missing (refresh token of the destination Google account)."
+            exit 1
+          fi
+          if [[ -z "${OUTPUT_FOLDER_ID:-}" ]]; then
+            echo "::error::Set the output_folder_id input to a folder in the destination Drive."
+            exit 1
+          fi
+
+          cat > "$RUNNER_TEMP/upload_drive.py" <<'PY'
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          path = os.environ["IPA_PATH"]
+          file_size = os.path.getsize(path)
+          file_name = os.path.basename(path)
+          folder_id = (
+              os.environ.get("OUTPUT_FOLDER_ID", "").strip()
+              or os.environ["DRIVE_FOLDER_ID"].strip()
+          )
+          chunk_size = 64 * 1024 * 1024
+          token_value = None
+          token_expiry = 0
+
+          def access_token():
+              global token_value, token_expiry
+              if token_value and time.time() < token_expiry - 60:
+                  return token_value
+
+              form = urllib.parse.urlencode({
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"].strip(),
+                  "grant_type": "refresh_token",
+              }).encode()
+              req = urllib.request.Request(
+                  "https://oauth2.googleapis.com/token",
+                  data=form,
+                  headers={"Content-Type": "application/x-www-form-urlencoded"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as response:
+                      payload = json.load(response)
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")
+                  raise RuntimeError(f"Google OAuth failed ({exc.code}): {detail}") from exc
+
+              token_value = payload["access_token"]
+              token_expiry = time.time() + int(payload.get("expires_in", 3600))
+              return token_value
+
+          metadata = {"name": file_name, "parents": [folder_id]}
+          start_request = urllib.request.Request(
+              "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true",
+              data=json.dumps(metadata).encode(),
+              method="POST",
+              headers={
+                  "Authorization": "Bearer " + access_token(),
+                  "Content-Type": "application/json; charset=UTF-8",
+                  "X-Upload-Content-Type": "application/octet-stream",
+                  "X-Upload-Content-Length": str(file_size),
+              },
+          )
+
+          def show_http_error(label, exc):
+              body = exc.read().decode("utf-8", "replace")
+              print(f"::error::{label} failed with HTTP {exc.code}: {body}")
+
+          # Diagnostics: which scopes does this token have, and can it write to the folder?
+          try:
+              info_url = "https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode(
+                  {"access_token": access_token()}
+              )
+              with urllib.request.urlopen(info_url, timeout=60) as response:
+                  print("Token scopes:", json.load(response).get("scope"))
+          except Exception as error:
+              print("Could not read token scopes:", error)
+
+          try:
+              folder_url = (
+                  "https://www.googleapis.com/drive/v3/files/"
+                  + urllib.parse.quote(folder_id, safe="")
+                  + "?" + urllib.parse.urlencode({
+                      "fields": "id,name,mimeType,capabilities(canAddChildren)",
+                      "supportsAllDrives": "true",
+                  })
+              )
+              folder_req = urllib.request.Request(
+                  folder_url, headers={"Authorization": "Bearer " + access_token()}
+              )
+              with urllib.request.urlopen(folder_req, timeout=60) as response:
+                  folder_info = json.load(response)
+              print("Upload folder:", folder_info)
+              if folder_info.get("mimeType") != "application/vnd.google-apps.folder":
+                  raise SystemExit("::error::The upload target ID is not a folder.")
+              if not folder_info.get("capabilities", {}).get("canAddChildren", False):
+                  raise SystemExit(
+                      "::error::This Google account cannot add files to the output folder "
+                      "(view-only access). Use a folder you own or can edit."
+                  )
+          except urllib.error.HTTPError as exc:
+              show_http_error("Output folder lookup", exc)
+              raise SystemExit(1)
+
+          try:
+              with urllib.request.urlopen(start_request, timeout=120) as response:
+                  session_url = response.headers.get("Location")
+          except urllib.error.HTTPError as exc:
+              show_http_error("Starting the Drive upload", exc)
+              raise SystemExit(1)
+          if not session_url:
+              raise RuntimeError("Google Drive did not return a resumable upload URL.")
+
+          def send_chunk(data, content_range):
+              request = urllib.request.Request(
+                  session_url,
+                  data=data,
+                  method="PUT",
+                  headers={
+                      "Content-Length": str(len(data)),
+                      "Content-Range": content_range,
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=600) as response:
+                      return response.status, response.read(), response.headers
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 308:
+                      return 308, b"", exc.headers
+                  raise
+
+          def query_upload_status():
+              request = urllib.request.Request(
+                  session_url,
+                  data=b"",
+                  method="PUT",
+                  headers={
+                      "Content-Length": "0",
+                      "Content-Range": f"bytes */{file_size}",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=120) as response:
+                      return response.status, response.read(), response.headers
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 308:
+                      return 308, b"", exc.headers
+                  raise
+
+          def acknowledged_offset(headers):
+              value = headers.get("Range")
+              if not value:
+                  return 0
+              return int(value.rsplit("-", 1)[1]) + 1
+
+          offset = 0
+          upload_result = None
+
+          with open(path, "rb") as source:
+              while offset < file_size:
+                  source.seek(offset)
+                  chunk = source.read(min(chunk_size, file_size - offset))
+                  if not chunk:
+                      raise RuntimeError("Could not read the next upload chunk.")
+
+                  end = offset + len(chunk) - 1
+                  status = None
+                  body = b""
+                  headers = {}
+
+                  for attempt in range(1, 7):
+                      try:
+                          status, body, headers = send_chunk(
+                              chunk, f"bytes {offset}-{end}/{file_size}"
+                          )
+                      except Exception as error:
+                          print(f"Upload chunk attempt {attempt} failed: {error}")
+                          time.sleep(5 * attempt)
+                          try:
+                              status, body, headers = query_upload_status()
+                          except Exception as status_error:
+                              print(f"Upload status check failed: {status_error}")
+                              status = None
+                              continue
+
+                      if status in (200, 201):
+                          upload_result = json.loads(body) if body else {}
+                          offset = file_size
+                          break
+                      if status == 308:
+                          new_offset = acknowledged_offset(headers)
+                          if new_offset > offset:
+                              offset = new_offset
+                              break
+                          # The server has not received this chunk; retry it.
+                          status = None
+                          continue
+                      raise RuntimeError(f"Unexpected Google Drive upload status: {status}")
+
+                  if status is None:
+                      raise RuntimeError("Google Drive upload failed after repeated retries.")
+
+                  print(f"Uploaded {offset}/{file_size} bytes.")
+
+          print(f"Uploaded {file_name} successfully:", upload_result)
+          PY
+
+          while IFS= read -r upload_file; do
+            [[ -z "$upload_file" ]] && continue
+            echo "=== Uploading $upload_file ==="
+            test -s "$upload_file"
+            IPA_PATH="$upload_file" python3.12 "$RUNNER_TEMP/upload_drive.py"
+          done < "$RUNNER_TEMP/upload-files.txt"
+
+      - name: Upload host-only IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.IPA_NAME }}-host-only-ipa
+          path: ${{ runner.temp }}/${{ env.IPA_FILE }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove temporary keys
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/prod.keys" "$RUNNER_TEMP/pokemon-sword.env"
