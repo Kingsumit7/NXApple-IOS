@@ -1,9 +1,8 @@
 name: "Pokemon Sword IPA"
 
+# Dispatch only, on purpose: a push that edits this workflow must not
+# start a default Sword build (and upload it) by itself.
 on:
-  push:
-    branches: [internet-multiplayer-ipa-only]
-    paths: ['.github/workflows/Pokemon_Sword_Ipa_RomFs.yml']
   workflow_dispatch:
     inputs:
       drive_folder_id:
@@ -17,7 +16,7 @@ on:
         default: "1BrkIofWwQkOd-tlgnqy78mQTAbe5hpzJ"
         type: string
       title_id:
-        description: "Optional 16-character title ID. Leave blank to let NXNative detect it from the game files."
+        description: "Optional title ID. Leave blank, or give Pokemon Sword (0100ABF008968000); other titles are rejected because the shader cache and output here are Sword-specific."
         required: false
         default: ""
         type: string
@@ -45,10 +44,14 @@ on:
 permissions:
   contents: read
 
-# One build at a time per IPA name: queued, never cancelled mid-build (a cancelled
-# 25+ minute build wastes the runner time already spent and loses the shader cache save).
+# One build at a time, queued, never cancelled mid-build (a cancelled
+# 25+ minute build wastes the runner time already spent and loses the
+# shader cache save). A single group, not per-ipa_name: workflow
+# expressions cannot normalize the name (trim/case/.ipa suffix), so
+# spelling variants of one name would run in parallel and race the
+# shader cache save and the Drive upload.
 concurrency:
-  group: pokemon-sword-ipa-${{ inputs.ipa_name || github.ref }}
+  group: pokemon-sword-ipa
   cancel-in-progress: false
 
 jobs:
@@ -98,6 +101,10 @@ jobs:
               exit 1
             fi
             TITLE_ID=$(printf '%s' "$TITLE_ID" | tr 'a-f' 'A-F')
+            if [[ "$TITLE_ID" != "0100ABF008968000" ]]; then
+              echo "::error::title_id $TITLE_ID is not Pokemon Sword (0100ABF008968000). This workflow's shader cache path and output are Sword-specific; leave title_id blank or give Sword's."
+              exit 1
+            fi
             if [[ -f "$GITHUB_WORKSPACE/nxnative/dm/games/$TITLE_ID/game.tsv" ]]; then
               echo "Found an existing profile for $TITLE_ID."
             else
@@ -106,19 +113,6 @@ jobs:
           else
             echo "No title_id given. NXNative will detect the title from the game files and use a profile if one exists."
           fi
-
-      # Shader compile cache (cas-<chain>.db + iOS libraries under the build
-      # folder's shader/): restoring it skips re-translating ~41k Sword shaders.
-      # Keyed on the translation chain + Sword profile inputs, which are exactly
-      # what each per-shader cache key already covers.
-      - name: Restore shader cache
-        id: shader-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/pokemon-sword-game/0100ABF008968000_build/shader
-          key: sword-shaders-${{ hashFiles('nxnative/dm/gfx/nvn/dmsh_chain.h', 'nxnative/dm/games/0100ABF008968000/**') }}
-          restore-keys: |
-            sword-shaders-
 
       - name: Check disk space
         shell: bash
@@ -185,6 +179,39 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain
           brew install python@3.12 xcodegen zstd glslang
           echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
+
+      # Shader compile cache (cas-<chain>.db + iOS libraries under the build
+      # folder's shader/): restoring it skips re-translating ~41k Sword
+      # shaders. Keyed on the translation chain + Sword profile inputs
+      # (what each per-shader cache key already covers) AND the toolchain
+      # that compiled them: Xcode/Metal component, runner image and arch.
+      # A cache built by another Xcode/Metal must never restore as an
+      # exact hit, so restore-keys only fall back within this toolchain.
+      # Restored here, after Xcode selection + Metal toolchain install,
+      # so the fingerprint describes the tools this build will use.
+      - name: Fingerprint shader toolchain
+        id: shader-toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            xcodebuild -version
+            xcrun metal --version 2>/dev/null || echo "metal: unavailable"
+            sw_vers
+            uname -m
+            echo "ImageOS=${ImageOS:-} ImageVersion=${ImageVersion:-}"
+          } > "$RUNNER_TEMP/shader-toolchain.txt"
+          cat "$RUNNER_TEMP/shader-toolchain.txt"
+          echo "hash=$(shasum -a 256 "$RUNNER_TEMP/shader-toolchain.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore shader cache
+        id: shader-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/pokemon-sword-game/0100ABF008968000_build/shader
+          key: sword-shaders-v2-${{ steps.shader-toolchain.outputs.hash }}-${{ hashFiles('nxnative/dm/gfx/nvn/dmsh_chain.h', 'nxnative/dm/games/0100ABF008968000/**') }}
+          restore-keys: |
+            sword-shaders-v2-${{ steps.shader-toolchain.outputs.hash }}-
 
       - name: Create Python environment
         shell: bash
@@ -366,6 +393,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/prod.keys"
 
       - name: Build unsigned Pokemon Sword IPA
+        id: build
         shell: bash
         working-directory: nxnative
         env:
@@ -423,8 +451,12 @@ jobs:
           fi
           cat "$RUNNER_TEMP/upload-files.txt"
 
+      # Only a successful build's cache is saved: saving on failure
+      # pinned a partial shader cache under the primary key, where
+      # every later run restored it as an exact hit. On an exact hit
+      # there is nothing new to save (entries are immutable).
       - name: Save shader cache
-        if: always() && steps.shader-cache.outputs.cache-hit != 'true'
+        if: success() && steps.build.outcome == 'success' && steps.shader-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -432,6 +464,7 @@ jobs:
           key: ${{ steps.shader-cache.outputs.cache-primary-key }}
 
       - name: Upload host-only IPA to Google Drive
+        id: drive-upload
         shell: bash
         env:
           # Upload uses the DESTINATION account's credentials.
@@ -663,10 +696,14 @@ jobs:
             IPA_PATH="$upload_file" python3.12 "$RUNNER_TEMP/upload_drive.py"
           done < "$RUNNER_TEMP/upload-files.txt"
 
-      # Fallback copy: always() so a failed Drive upload does not lose the IPA.
-      # warn (not error) so an early build failure is not masked by this step.
+      # Fallback copy only: a successful build whose Drive upload did
+      # not succeed, so the IPA is not lost -- and never a second copy
+      # after a successful Drive upload, nor an artifact from a failed
+      # build. continue-on-error: an artifact failure must not fail a
+      # job whose IPA already reached Drive / was the fallback itself.
       - name: Upload IPA artifact (fallback if Drive failed)
-        if: always() && env.IPA_FILE != ''
+        if: always() && steps.build.outcome == 'success' && steps.drive-upload.outcome != 'success' && env.IPA_FILE != ''
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.IPA_NAME }}-ipa
