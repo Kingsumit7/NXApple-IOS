@@ -12,7 +12,7 @@ on:
         default: "1Hq0ksD5AXKLHTBtWtBpsqTd79WhuovvD"
         type: string
       output_folder_id:
-        description: "Google Drive folder for the finished IPA and RomFS.img (must be editable by the output account)"
+        description: "Google Drive folder for the finished IPA (must be editable by the output account). RomFS.img is never uploaded."
         required: true
         default: "1BrkIofWwQkOd-tlgnqy78mQTAbe5hpzJ"
         type: string
@@ -22,7 +22,7 @@ on:
         default: ""
         type: string
       separate_romfs:
-        description: "Export a small IPA and the game data (RomFS.img) as two separate files"
+        description: "true (default): host-only IPA, game data stays external as RomFS.img beside the build (not uploaded). false: embed RomFS in one large IPA"
         required: false
         default: true
         type: boolean
@@ -32,9 +32,9 @@ on:
         default: false
         type: boolean
       nxnative_ref:
-        description: "nxnative-nobc branch, tag, or commit (the no-BC fork uses the no-bc branch)"
+        description: "nxnative-nobc branch, tag, or commit (Sword launcher/HUD/LANywhere live on sword-v4)"
         required: true
-        default: "no-bc"
+        default: "sword-v4"
         type: string
       ipa_name:
         description: "IPA file name without extension, e.g. PokemonSword-V2 (produces PokemonSword-V2.ipa)"
@@ -44,6 +44,12 @@ on:
 
 permissions:
   contents: read
+
+# One build at a time per IPA name: queued, never cancelled mid-build (a cancelled
+# 25+ minute build wastes the runner time already spent and loses the shader cache save).
+concurrency:
+  group: pokemon-sword-ipa-${{ inputs.ipa_name || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -76,7 +82,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: BakAsta77/nxnative-nobc
-          ref: ${{ inputs.nxnative_ref || 'internet-multiplayer' }}
+          ref: ${{ inputs.nxnative_ref || 'sword-v4' }}
           path: nxnative
           persist-credentials: false
 
@@ -101,13 +107,28 @@ jobs:
             echo "No title_id given. NXNative will detect the title from the game files and use a profile if one exists."
           fi
 
+      # Shader compile cache (cas-<chain>.db + iOS libraries under the build
+      # folder's shader/): restoring it skips re-translating ~41k Sword shaders.
+      # Keyed on the translation chain + Sword profile inputs, which are exactly
+      # what each per-shader cache key already covers.
+      - name: Restore shader cache
+        id: shader-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/pokemon-sword-game/0100ABF008968000_build/shader
+          key: sword-shaders-${{ hashFiles('nxnative/dm/gfx/nvn/dmsh_chain.h', 'nxnative/dm/games/0100ABF008968000/**') }}
+          restore-keys: |
+            sword-shaders-
+
       - name: Check disk space
         shell: bash
         run: |
           set -euo pipefail
           df -h /
 
-      - name: Select Xcode 27.2 and install native dependencies
+      # Select Xcode first (cleanup keeps the selected one), free disk, and only
+      # then download the Metal toolchain / brew packages into the freed space.
+      - name: Select Xcode 27.2
         shell: bash
         run: |
           set -euo pipefail
@@ -122,10 +143,6 @@ jobs:
             echo "::error::NXNative's pinned Metal shader toolchain is Xcode 27.2. This runner is using a different Xcode version."
             exit 1
           }
-
-          xcodebuild -downloadComponent MetalToolchain
-          brew install python@3.12 xcodegen zstd glslang
-          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
 
       - name: Free up runner disk space
         shell: bash
@@ -160,6 +177,14 @@ jobs:
 
           echo "After cleanup:"
           df -h /
+
+      - name: Install native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -downloadComponent MetalToolchain
+          brew install python@3.12 xcodegen zstd glslang
+          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
 
       - name: Create Python environment
         shell: bash
@@ -344,7 +369,7 @@ jobs:
         shell: bash
         working-directory: nxnative
         env:
-          SEPARATE_ROMFS: 'true'
+          SEPARATE_ROMFS: ${{ inputs.separate_romfs != false }}
           TITLE_ID: ${{ inputs.title_id }}
           DUMP_SHADERS: ${{ inputs.dump_shaders }}
         run: |
@@ -352,13 +377,13 @@ jobs:
           echo "Free space before build:"
           df -h /
 
-          {
-            printf 'DM_FPS_TARGET=30\n'
-            printf 'DM_OPMODE=0\n'
-            if [[ "$DUMP_SHADERS" == "true" ]]; then
-              printf 'DM_NVN_SHDUMP=shdump\n'
-            fi
-          } > "$RUNNER_TEMP/pokemon-sword.env"
+          # No DM_FPS_TARGET / DM_OPMODE locks here: they would be baked into the
+          # IPA's env and override both the Sword profile (fps_target 60, docked
+          # by default) and the launcher's Frame rate / Console mode picks.
+          : > "$RUNNER_TEMP/pokemon-sword.env"
+          if [[ "$DUMP_SHADERS" == "true" ]]; then
+            printf 'DM_NVN_SHDUMP=shdump\n' >> "$RUNNER_TEMP/pokemon-sword.env"
+          fi
           echo "Environment file:"
           cat "$RUNNER_TEMP/pokemon-sword.env"
           ENV_ARGS=(--env-file "$RUNNER_TEMP/pokemon-sword.env")
@@ -386,13 +411,25 @@ jobs:
           test -s "$RUNNER_TEMP/$IPA_FILE"
           ls -lh "$RUNNER_TEMP/$IPA_FILE"
 
-          # Host-only IPA only: RomFS stays external, do not upload RomFS.img.
           printf '%s\n' "$RUNNER_TEMP/$IPA_FILE" > "$RUNNER_TEMP/upload-files.txt"
-          if unzip -l "$RUNNER_TEMP/$IPA_FILE" | grep -qi 'romfs\.img'; then
-            echo "::error::RomFS.img is embedded in the IPA; expected host-only build."
-            exit 1
+          if [[ "$SEPARATE_ROMFS" == "true" ]]; then
+            # Host-only IPA: RomFS stays external, do not upload RomFS.img.
+            if unzip -l "$RUNNER_TEMP/$IPA_FILE" | grep -qi 'romfs\.img'; then
+              echo "::error::RomFS.img is embedded in the IPA; expected host-only build (separate_romfs=true)."
+              exit 1
+            fi
+          else
+            echo "::warning::separate_romfs=false: RomFS is embedded in this IPA, so it is several GB and Drive/artifact upload may fail or be very slow."
           fi
           cat "$RUNNER_TEMP/upload-files.txt"
+
+      - name: Save shader cache
+        if: always() && steps.shader-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/pokemon-sword-game/0100ABF008968000_build/shader
+          key: ${{ steps.shader-cache.outputs.cache-primary-key }}
 
       - name: Upload host-only IPA to Google Drive
         shell: bash
@@ -626,12 +663,15 @@ jobs:
             IPA_PATH="$upload_file" python3.12 "$RUNNER_TEMP/upload_drive.py"
           done < "$RUNNER_TEMP/upload-files.txt"
 
-      - name: Upload host-only IPA artifact
+      # Fallback copy: always() so a failed Drive upload does not lose the IPA.
+      # warn (not error) so an early build failure is not masked by this step.
+      - name: Upload IPA artifact (fallback if Drive failed)
+        if: always() && env.IPA_FILE != ''
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.IPA_NAME }}-host-only-ipa
+          name: ${{ env.IPA_NAME }}-ipa
           path: ${{ runner.temp }}/${{ env.IPA_FILE }}
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7
 
       - name: Remove temporary keys
